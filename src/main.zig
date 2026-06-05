@@ -211,7 +211,7 @@ pub const Header = struct {
 };
 
 pub fn main(init: std.process.Init) !void {
-    const path = "./foo.tar";
+    const path = "./example/foo.tar";
     const cwd = std.Io.Dir.cwd();
     // use arena allocator
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
