@@ -111,6 +111,7 @@ pub const String = struct {
     /// Clears the contents of the String but leaves the capacity
     pub fn clear(self: *String) void {
         self.size = 0;
+        if (self.buffer) |buffer| buffer[self.size] = 0;
     }
 
     /// Reserves enough capacity in the String

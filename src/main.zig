@@ -120,7 +120,6 @@ pub const Header = struct {
                 sum += (b - '0') * std.math.pow(u64, 8, (10 - i));
             }
         }
-
         return .{ .secs = sum };
     }
 
@@ -152,7 +151,6 @@ pub const Header = struct {
         }
         return self.raw_bytes[157..index];
     }
-
 
     // UStar indicator, "ustar", then NULL 257..263
     pub fn ustarIndicator(self: *const Header) *const [6]u8 {
@@ -194,7 +192,6 @@ pub const Header = struct {
         return self.raw_bytes[297..index];
     }
 
-
     // Device major number 329..337
     pub fn deviceMajor(self: *const Header) *const [8]u8 {
         return self.raw_bytes[329..337];
@@ -230,7 +227,7 @@ pub fn main(init: std.process.Init) !void {
         headers[i] = .{ .raw_bytes = (raw[i * header_size ..])[0..header_size].* };
     }
 
-    listHeaders(headers, true);
+    try listHeaders(headers, allocator, true);
 }
 
 fn printHeaderRaw(header: *const Header, index: usize) void {
@@ -254,9 +251,12 @@ fn printHeaderRaw(header: *const Header, index: usize) void {
     std.debug.print("}}\n", .{});
 }
 
-fn listHeaders(headers: []const Header, verbose: bool) void {
+fn listHeaders(headers: []const Header, allocator: std.mem.Allocator, verbose: bool) !void {
     var header_idx: usize = 0;
     const length = headers.len;
+    var headerStr = String.init(allocator);
+    defer headerStr.deinit();
+
     while (header_idx < length) {
         const file_path = headers[header_idx].filePath();
         // filePath starts with 0, means the header is empty block
@@ -269,9 +269,10 @@ fn listHeaders(headers: []const Header, verbose: bool) void {
         const skip_headers_count = std.math.divCeil(u64, file_size, header_size) catch unreachable;
 
         if (!verbose) {
-            std.debug.print("{s}\n", .{file_path});
+            try headerStr.append(file_path);
         } else {
-            const file_type: u8 = switch (headers[header_idx].fileType()) {
+            var type_mode_str: [10]u8 = @splat('-');
+            type_mode_str[0] = switch (headers[header_idx].fileType()) {
                 .regular => '-',
                 .regular_alt => '-',
                 .hard_link => 'h',
@@ -282,35 +283,43 @@ fn listHeaders(headers: []const Header, verbose: bool) void {
                 .fifo => 'p',
                 else => ' ',
             };
+
             const file_mode = headers[header_idx].fileMode();
-            var mode_string: [9]u8 = @splat('-');
-            mode_string[0] = if (file_mode & 256 != 0) 'r' else '-';
-            mode_string[1] = if (file_mode & 128 != 0) 'w' else '-';
+            type_mode_str[1] = if (file_mode & 256 != 0) 'r' else '-';
+            type_mode_str[2] = if (file_mode & 128 != 0) 'w' else '-';
             if (file_mode & 64 != 0) {
-                mode_string[2] = if (file_mode & 2048 != 0) 's' else 'x';
+                type_mode_str[3] = if (file_mode & 2048 != 0) 's' else 'x';
             } else {
-                mode_string[2] = if (file_mode & 2048 != 0) 'S' else '-';
+                type_mode_str[3] = if (file_mode & 2048 != 0) 'S' else '-';
             }
-            mode_string[3] = if (file_mode & 32 != 0) 'r' else '-';
-            mode_string[4] = if (file_mode & 16 != 0) 'w' else '-';
+            type_mode_str[4] = if (file_mode & 32 != 0) 'r' else '-';
+            type_mode_str[5] = if (file_mode & 16 != 0) 'w' else '-';
             if (file_mode & 8 != 0) {
-                mode_string[5] = if (file_mode & 1024 != 0) 's' else 'x';
+                type_mode_str[6] = if (file_mode & 1024 != 0) 's' else 'x';
             } else {
-                mode_string[5] = if (file_mode & 1024 != 0) 'S' else '-';
+                type_mode_str[6] = if (file_mode & 1024 != 0) 'S' else '-';
             }
-            mode_string[6] = if (file_mode & 4 != 0) 'r' else '-';
-            mode_string[7] = if (file_mode & 2 != 0) 'w' else '-';
+            type_mode_str[7] = if (file_mode & 4 != 0) 'r' else '-';
+            type_mode_str[8] = if (file_mode & 2 != 0) 'w' else '-';
             if (file_mode & 512 != 0) {
-                mode_string[8] = if (file_mode & 1 != 0) 't' else 'T';
+                type_mode_str[9] = if (file_mode & 1 != 0) 't' else 'T';
             } else {
-                mode_string[8] = if (file_mode & 1 != 0) 'x' else '-';
+                type_mode_str[9] = if (file_mode & 1 != 0) 'x' else '-';
             }
 
-            const uid = headers[header_idx].ownerId();
-            const gid = headers[header_idx].groupId();
+            try headerStr.append(type_mode_str[0..type_mode_str.len]);
 
             const uname = headers[header_idx].ownerName();
             const gname = headers[header_idx].ownerGroupName();
+            if (uname.len == 0 or gname.len == 0) {
+                const uid = headers[header_idx].ownerId();
+                const gid = headers[header_idx].groupId();
+                try headerStr.appendFmt(" {o}/{o}", .{ uid, gid });
+            } else {
+                try headerStr.appendFmt(" {s}/{s}", .{ uname, gname });
+            }
+
+            try headerStr.appendFmt(" {:>11}", .{ file_size });
 
             // format unix timestamp to: %Y-%m-%d %H:%M
             // TODO: this is UTC time, use local timezone.
@@ -324,53 +333,17 @@ fn listHeaders(headers: []const Header, verbose: bool) void {
             const day = month_and_day.day_index + 1;
             const hour = day_seconds.getHoursIntoDay();
             const minute = day_seconds.getMinutesIntoHour();
+            try headerStr.appendFmt(" {:>4}-{:0>2}-{:0>2} {:0>2}:{:0>2}", .{year, month, day, hour, minute });
 
-            if (uname.len == 0 or gname.len == 0) {
-                switch (headers[header_idx].fileType()) {
-                    .hard_link =>
-                        std.debug.print(
-                            "{c}{s} {o}/{o} {:>11} {:>4}-{:0>2}-{:0>2} {:0>2}:{:0>2} {s} ==> {s}\n",
-                            .{ file_type, mode_string, uid, gid, file_size, year, month, day,
-                              hour, minute, file_path, headers[header_idx].linkedFileName() }
-                    ),
-                    .sym_link =>
-                        std.debug.print(
-                            "{c}{s} {o}/{o} {:>11} {:>4}-{:0>2}-{:0>2} {:0>2}:{:0>2} {s} --> {s}\n",
-                            .{ file_type, mode_string, uid, gid, file_size, year, month, day,
-                              hour, minute, file_path, headers[header_idx].linkedFileName() }
-                    ),
-                    else =>
-                        std.debug.print(
-                            "{c}{s} {o}/{o} {:>11} {:>4}-{:0>2}-{:0>2} {:0>2}:{:0>2} {s}\n",
-                            .{ file_type, mode_string, uid, gid, file_size, year, month, day,
-                              hour, minute, file_path }
-                    ),
-                }
+            switch (headers[header_idx].fileType()) {
+                .hard_link => try headerStr.appendFmt(" {s} ==> {s}", .{ file_path, headers[header_idx].linkedFileName() }),
+                .sym_link => try headerStr.appendFmt(" {s} --> {s}", .{ file_path, headers[header_idx].linkedFileName() }),
+                else => try headerStr.appendFmt(" {s}", .{ file_path }),
             }
-            else {
-                switch (headers[header_idx].fileType()) {
-                    .hard_link =>
-                        std.debug.print(
-                            "{c}{s} {s}/{s} {:>11} {:>4}-{:0>2}-{:0>2} {:0>2}:{:0>2} {s} ==> {s}\n",
-                            .{ file_type, mode_string, uname, gname, file_size, year, month, day,
-                              hour, minute, file_path, headers[header_idx].linkedFileName() }
-                    ),
-                    .sym_link =>
-                        std.debug.print(
-                            "{c}{s} {s}/{s} {:>11} {:>4}-{:0>2}-{:0>2} {:0>2}:{:0>2} {s} --> {s}\n",
-                            .{ file_type, mode_string, uname, gname, file_size, year, month, day,
-                              hour, minute, file_path, headers[header_idx].linkedFileName() }
-                    ),
-                    else =>
-                        std.debug.print(
-                            "{c}{s} {s}/{s} {:>11} {:>4}-{:0>2}-{:0>2} {:0>2}:{:0>2} {s}\n",
-                            .{ file_type, mode_string, uname, gname, file_size, year, month, day,
-                              hour, minute, file_path }
-                    ),
-                }
-            }
+
+            std.debug.print("{s}\n", .{ headerStr.toStr() });
+            headerStr.clear();
+            header_idx += 1 + skip_headers_count;
         }
-
-        header_idx += 1 + skip_headers_count;
     }
 }
