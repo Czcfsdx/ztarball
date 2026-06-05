@@ -1,6 +1,20 @@
 const std = @import("std");
 const String = @import("string").String;
 
+const time_t = c_long;
+const tm = extern struct {
+    tm_sec: c_int,
+    tm_min: c_int,
+    tm_hour: c_int,
+    tm_mday: c_int,
+    tm_mon: c_int,
+    tm_year: c_int,
+    tm_wday: c_int,
+    tm_yday: c_int,
+    tm_isdst: c_int,
+};
+extern "c" fn localtime(timer: *const time_t) *tm;
+
 const header_size = 512;
 
 const TypeFlag = enum(u8) {
@@ -111,7 +125,7 @@ pub const Header = struct {
         return self.raw_bytes[136..148];
     }
 
-    pub fn modificationTime(self: *const Header) std.time.epoch.EpochSeconds {
+    pub fn modificationTime(self: *const Header) u64 {
         // For historical reasons, a final NUL or space character should also be used.
         // 11 octal digits -> 0 - (2^33 - 1)
         var sum: u64 = 0;
@@ -120,7 +134,7 @@ pub const Header = struct {
                 sum += (b - '0') * std.math.pow(u64, 8, (10 - i));
             }
         }
-        return .{ .secs = sum };
+        return sum;
     }
 
     // Checksum for header record 148..156
@@ -322,18 +336,17 @@ fn listHeaders(headers: []const Header, allocator: std.mem.Allocator, verbose: b
             try headerStr.appendFmt(" {:>11}", .{ file_size });
 
             // format unix timestamp to: %Y-%m-%d %H:%M
-            // TODO: this is UTC time, use local timezone.
-            const timestamp = headers[header_idx].modificationTime();
-            const epoch_day = timestamp.getEpochDay();
-            const year_and_day = epoch_day.calculateYearDay();
-            const month_and_day = year_and_day.calculateMonthDay();
-            const day_seconds = timestamp.getDaySeconds();
-            const year = year_and_day.year;
-            const month = month_and_day.month.numeric();
-            const day = month_and_day.day_index + 1;
-            const hour = day_seconds.getHoursIntoDay();
-            const minute = day_seconds.getMinutesIntoHour();
-            try headerStr.appendFmt(" {:>4}-{:0>2}-{:0>2} {:0>2}:{:0>2}", .{year, month, day, hour, minute });
+            const timer: time_t = @intCast(headers[header_idx].modificationTime());
+            const local_tm = localtime(&timer);
+            const year: usize = @intCast(local_tm.tm_year + 1900);
+            const month: usize = @intCast(local_tm.tm_mon + 1);
+            const day: usize = @intCast(local_tm.tm_mday);
+            const hour: usize = @intCast(local_tm.tm_hour);
+            const min: usize = @intCast(local_tm.tm_min);
+            try headerStr.appendFmt(
+                " {d:0>4}-{:0>2}-{:0>2} {:0>2}:{:0>2}",
+                .{ year, month, day, hour, min }
+            );
 
             switch (headers[header_idx].fileType()) {
                 .hard_link => try headerStr.appendFmt(" {s} ==> {s}", .{ file_path, headers[header_idx].linkedFileName() }),
