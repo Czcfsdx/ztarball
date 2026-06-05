@@ -1,4 +1,5 @@
 const std = @import("std");
+const String = @import("string").String;
 
 const header_size = 512;
 
@@ -213,12 +214,13 @@ pub const Header = struct {
 pub fn main(init: std.process.Init) !void {
     const path = "./example/foo.tar";
     const cwd = std.Io.Dir.cwd();
+
     // use arena allocator
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
-    const raw = try std.Io.Dir.readFileAlloc(cwd, init.io, path, allocator, std.Io.Limit.unlimited);
 
+    const raw = try std.Io.Dir.readFileAlloc(cwd, init.io, path, allocator, std.Io.Limit.unlimited);
     // the number of the bytes in the tar file should be a multiple of header_size(512)
     std.debug.assert(raw.len % header_size == 0);
     const count_headers = raw.len / header_size;
@@ -264,7 +266,6 @@ fn listHeaders(headers: []const Header, verbose: bool) void {
         }
 
         const file_size = headers[header_idx].fileSize();
-
         const skip_headers_count = std.math.divCeil(u64, file_size, header_size) catch unreachable;
 
         if (!verbose) {
