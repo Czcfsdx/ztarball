@@ -15,40 +15,112 @@ const TypeFlag = enum(u8) {
     contiguous = '7',
     pax_global = 'g', // Global extended header with meta data (POSIX.1-2001)
     pax_extend = 'x', // Extended header with metadata for the next file in the archive (POSIX.1-2001)
-    _ // Reserved for future standardization
+    _, // Reserved for future standardization
 };
 
 pub const Header = struct {
     raw_bytes: [header_size]u8,
 
     // File path and name 0..100
-    pub fn filePath(self: *const Header) *const [100]u8 {
+    pub fn filePathRaw(self: *const Header) *const [100]u8 {
         return self.raw_bytes[0..100];
     }
 
+    pub fn filePath(self: *const Header) []const u8 {
+        var index: usize = 0;
+        while (index < 100) : (index += 1) {
+            if (self.raw_bytes[index] == 0) {
+                break;
+            }
+        }
+        return self.raw_bytes[0..index];
+    }
+
     // File mode (octal) 100..108
-    pub fn fileMode(self: *const Header) *const [8]u8 {
+    pub fn fileModeRaw(self: *const Header) *const [8]u8 {
         return self.raw_bytes[100..108];
     }
 
+    pub fn fileMode(self: *const Header) u64 {
+        // For historical reasons, a final NUL or space character should also be used.
+        // 7 octal digits -> 0 - (2^21 - 1)
+        var sum: u64 = 0;
+        for (self.raw_bytes[100..107], 0..7) |b, i| {
+            if (b >= '0' and b <= '9') {
+                sum += (b - '0') * std.math.pow(u64, 8, (6 - i));
+            }
+        }
+        return sum;
+    }
+
     // Owner's numeric user ID (octal) 108..116
-    pub fn ownerId(self: *const Header) *const [8]u8 {
+    pub fn ownerIdRaw(self: *const Header) *const [8]u8 {
         return self.raw_bytes[108..116];
     }
 
+    pub fn ownerId(self: *const Header) u64 {
+        // For historical reasons, a final NUL or space character should also be used.
+        // 7 octal digits -> 0 - (2^21 - 1)
+        var sum: u64 = 0;
+        for (self.raw_bytes[108..115], 0..7) |b, i| {
+            if (b >= '0' and b <= '9') {
+                sum += (b - '0') * std.math.pow(u64, 8, (6 - i));
+            }
+        }
+        return sum;
+    }
+
     // Group's numeric user ID (octal) 116..124
-    pub fn groupId(self: *const Header) *const [8]u8 {
+    pub fn groupIdRaw(self: *const Header) *const [8]u8 {
         return self.raw_bytes[116..124];
     }
 
+    pub fn groupId(self: *const Header) u64 {
+        // For historical reasons, a final NUL or space character should also be used.
+        // 7 octal digits -> 0 - (2^21 - 1)
+        var sum: u64 = 0;
+        for (self.raw_bytes[116..123], 0..7) |b, i| {
+            if (b >= '0' and b <= '9') {
+                sum += (b - '0') * std.math.pow(u64, 8, (6 - i));
+            }
+        }
+        return sum;
+    }
+
     // File size in bytes (octal) 124..136
-    pub fn fileSize(self: *const Header) *const [12]u8 {
+    pub fn fileSizeRaw(self: *const Header) *const [12]u8 {
         return self.raw_bytes[124..136];
     }
 
+    pub fn fileSize(self: *const Header) u64 {
+        // For historical reasons, a final NUL or space character should also be used.
+        // Thus although there are 12 bytes reserved for storing the file size, only 11 octal digits can be stored.
+        // 11 octal digits -> 0 - (2^33 - 1)
+        var sum: u64 = 0;
+        for (self.raw_bytes[124..135], 0..11) |b, i| {
+            if (b >= '0' and b <= '9') {
+                sum += (b - '0') * std.math.pow(u64, 8, (10 - i));
+            }
+        }
+        return sum;
+    }
+
     // Last modification time in numeric Unix time format (octal)
-    pub fn modificationTime(self: *const Header) *const [12]u8 {
+    pub fn modificationTimeRaw(self: *const Header) *const [12]u8 {
         return self.raw_bytes[136..148];
+    }
+
+    pub fn modificationTime(self: *const Header) std.time.epoch.EpochSeconds {
+        // For historical reasons, a final NUL or space character should also be used.
+        // 11 octal digits -> 0 - (2^33 - 1)
+        var sum: u64 = 0;
+        for (self.raw_bytes[136..147], 0..11) |b, i| {
+            if (b >= '0' and b <= '9') {
+                sum += (b - '0') * std.math.pow(u64, 8, (10 - i));
+            }
+        }
+
+        return .{ .secs = sum };
     }
 
     // Checksum for header record 148..156
@@ -57,15 +129,29 @@ pub const Header = struct {
     }
 
     // Type flag 156
-    // TODO: use TypeFlag
-    pub fn fileType(self: *const Header) u8 {
+    pub fn fileTypeRaw(self: *const Header) u8 {
         return self.raw_bytes[156];
     }
 
+    pub fn fileType(self: *const Header) TypeFlag {
+        return @enumFromInt(self.raw_bytes[156]);
+    }
+
     // Name of linked file 157..257
-    pub fn linkedFileName(self: *const Header) *const [100]u8 {
+    pub fn linkedFileNameRaw(self: *const Header) *const [100]u8 {
         return self.raw_bytes[157..257];
     }
+
+    pub fn linkedFileName(self: *const Header) []const u8 {
+        var index: usize = 157;
+        while (index < 257) : (index += 1) {
+            if (self.raw_bytes[index] == 0) {
+                break;
+            }
+        }
+        return self.raw_bytes[157..index];
+    }
+
 
     // UStar indicator, "ustar", then NULL 257..263
     pub fn ustarIndicator(self: *const Header) *const [6]u8 {
@@ -78,14 +164,35 @@ pub const Header = struct {
     }
 
     // Owner user name 265..297
-    pub fn ownerName(self: *const Header) *const [32]u8 {
+    pub fn ownerNameRaw(self: *const Header) *const [32]u8 {
         return self.raw_bytes[265..297];
     }
 
+    pub fn ownerName(self: *const Header) []const u8 {
+        var index: usize = 265;
+        while (index < 297) : (index += 1) {
+            if (self.raw_bytes[index] == 0) {
+                break;
+            }
+        }
+        return self.raw_bytes[265..index];
+    }
+
     // Owner group name 297..329
-    pub fn ownerGroupName(self: *const Header) *const [32]u8 {
+    pub fn ownerGroupNameRaw(self: *const Header) *const [32]u8 {
         return self.raw_bytes[297..329];
     }
+
+    pub fn ownerGroupName(self: *const Header) []const u8 {
+        var index: usize = 297;
+        while (index < 329) : (index += 1) {
+            if (self.raw_bytes[index] == 0) {
+                break;
+            }
+        }
+        return self.raw_bytes[297..index];
+    }
+
 
     // Device major number 329..337
     pub fn deviceMajor(self: *const Header) *const [8]u8 {
@@ -121,29 +228,148 @@ pub fn main(init: std.process.Init) !void {
         headers[i] = .{ .raw_bytes = (raw[i * header_size ..])[0..header_size].* };
     }
 
-    for (0..count_headers) |i| {
-        printHeader(&headers[i], i);
-    }
-
+    listHeaders(headers, true);
 }
 
-fn printHeader(header: *const Header, index: usize) void {
+fn printHeaderRaw(header: *const Header, index: usize) void {
     std.debug.print("Header[{}]: {{\n", .{index});
-    std.debug.print("  File Path: {s}\n", .{header.filePath()});
-    std.debug.print("  File Mode: {s}\n", .{header.fileMode()});
-    std.debug.print("  Owner's ID: {s}\n", .{header.ownerId()});
-    std.debug.print("  Group's ID: {s}\n", .{header.groupId()});
-    std.debug.print("  File Size: {s}\n", .{header.fileSize()});
-    std.debug.print("  Last Modification Time: {s}\n", .{header.modificationTime()});
+    std.debug.print("  File Path: {s}\n", .{header.filePathRaw()});
+    std.debug.print("  File Mode: {s}\n", .{header.fileModeRaw()});
+    std.debug.print("  Owner's ID: {s}\n", .{header.ownerIdRaw()});
+    std.debug.print("  Group's ID: {s}\n", .{header.groupIdRaw()});
+    std.debug.print("  File Size: {s}\n", .{header.fileSizeRaw()});
+    std.debug.print("  Last Modification Time: {s}\n", .{header.modificationTimeRaw()});
     std.debug.print("  Checksum: {s}\n", .{header.checksum()});
-    std.debug.print("  File Type: '{c}'\n", .{header.fileType()});
-    std.debug.print("  Linked File Name: {s}\n", .{header.linkedFileName()});
+    std.debug.print("  File Type: '{c}'\n", .{header.fileTypeRaw()});
+    std.debug.print("  Linked File Name: {s}\n", .{header.linkedFileNameRaw()});
     std.debug.print("  UStar Indicator: {s}\n", .{header.ustarIndicator()});
     std.debug.print("  UStar Version: {s}\n", .{header.ustarVersion()});
-    std.debug.print("  Owner Name: {s}\n", .{header.ownerName()});
-    std.debug.print("  Owner Group Name: {s}\n", .{header.ownerGroupName()});
+    std.debug.print("  Owner Name: {s}\n", .{header.ownerNameRaw()});
+    std.debug.print("  Owner Group Name: {s}\n", .{header.ownerGroupNameRaw()});
     std.debug.print("  Device Major Number: {s}\n", .{header.deviceMajor()});
     std.debug.print("  Device Minor Number: {s}\n", .{header.deviceMinor()});
     std.debug.print("  Filename Perfix: {s}\n", .{header.fileNamePrefix()});
     std.debug.print("}}\n", .{});
+}
+
+fn listHeaders(headers: []const Header, verbose: bool) void {
+    var header_idx: usize = 0;
+    const length = headers.len;
+    while (header_idx < length) {
+        const file_path = headers[header_idx].filePath();
+        // filePath starts with 0, means the header is empty block
+        if (file_path.len == 0) {
+            header_idx += 1;
+            continue;
+        }
+
+        const file_size = headers[header_idx].fileSize();
+
+        const skip_headers_count = std.math.divCeil(u64, file_size, header_size) catch unreachable;
+
+        if (!verbose) {
+            std.debug.print("{s}\n", .{file_path});
+        } else {
+            const file_type: u8 = switch (headers[header_idx].fileType()) {
+                .regular => '-',
+                .regular_alt => '-',
+                .hard_link => 'h',
+                .sym_link => 'l',
+                .char_special => 'c',
+                .block_special => 'b',
+                .directory => 'd',
+                .fifo => 'p',
+                else => ' ',
+            };
+            const file_mode = headers[header_idx].fileMode();
+            var mode_string: [9]u8 = @splat('-');
+            mode_string[0] = if (file_mode & 256 != 0) 'r' else '-';
+            mode_string[1] = if (file_mode & 128 != 0) 'w' else '-';
+            if (file_mode & 64 != 0) {
+                mode_string[2] = if (file_mode & 2048 != 0) 's' else 'x';
+            } else {
+                mode_string[2] = if (file_mode & 2048 != 0) 'S' else '-';
+            }
+            mode_string[3] = if (file_mode & 32 != 0) 'r' else '-';
+            mode_string[4] = if (file_mode & 16 != 0) 'w' else '-';
+            if (file_mode & 8 != 0) {
+                mode_string[5] = if (file_mode & 1024 != 0) 's' else 'x';
+            } else {
+                mode_string[5] = if (file_mode & 1024 != 0) 'S' else '-';
+            }
+            mode_string[6] = if (file_mode & 4 != 0) 'r' else '-';
+            mode_string[7] = if (file_mode & 2 != 0) 'w' else '-';
+            if (file_mode & 512 != 0) {
+                mode_string[8] = if (file_mode & 1 != 0) 't' else 'T';
+            } else {
+                mode_string[8] = if (file_mode & 1 != 0) 'x' else '-';
+            }
+
+            const uid = headers[header_idx].ownerId();
+            const gid = headers[header_idx].groupId();
+
+            const uname = headers[header_idx].ownerName();
+            const gname = headers[header_idx].ownerGroupName();
+
+            // format unix timestamp to: %Y-%m-%d %H:%M
+            // TODO: this is UTC time, use local timezone.
+            const timestamp = headers[header_idx].modificationTime();
+            const epoch_day = timestamp.getEpochDay();
+            const year_and_day = epoch_day.calculateYearDay();
+            const month_and_day = year_and_day.calculateMonthDay();
+            const day_seconds = timestamp.getDaySeconds();
+            const year = year_and_day.year;
+            const month = month_and_day.month.numeric();
+            const day = month_and_day.day_index + 1;
+            const hour = day_seconds.getHoursIntoDay();
+            const minute = day_seconds.getMinutesIntoHour();
+
+            if (uname.len == 0 or gname.len == 0) {
+                switch (headers[header_idx].fileType()) {
+                    .hard_link =>
+                        std.debug.print(
+                            "{c}{s} {o}/{o} {:>11} {:>4}-{:0>2}-{:0>2} {:0>2}:{:0>2} {s} ==> {s}\n",
+                            .{ file_type, mode_string, uid, gid, file_size, year, month, day,
+                              hour, minute, file_path, headers[header_idx].linkedFileName() }
+                    ),
+                    .sym_link =>
+                        std.debug.print(
+                            "{c}{s} {o}/{o} {:>11} {:>4}-{:0>2}-{:0>2} {:0>2}:{:0>2} {s} --> {s}\n",
+                            .{ file_type, mode_string, uid, gid, file_size, year, month, day,
+                              hour, minute, file_path, headers[header_idx].linkedFileName() }
+                    ),
+                    else =>
+                        std.debug.print(
+                            "{c}{s} {o}/{o} {:>11} {:>4}-{:0>2}-{:0>2} {:0>2}:{:0>2} {s}\n",
+                            .{ file_type, mode_string, uid, gid, file_size, year, month, day,
+                              hour, minute, file_path }
+                    ),
+                }
+            }
+            else {
+                switch (headers[header_idx].fileType()) {
+                    .hard_link =>
+                        std.debug.print(
+                            "{c}{s} {s}/{s} {:>11} {:>4}-{:0>2}-{:0>2} {:0>2}:{:0>2} {s} ==> {s}\n",
+                            .{ file_type, mode_string, uname, gname, file_size, year, month, day,
+                              hour, minute, file_path, headers[header_idx].linkedFileName() }
+                    ),
+                    .sym_link =>
+                        std.debug.print(
+                            "{c}{s} {s}/{s} {:>11} {:>4}-{:0>2}-{:0>2} {:0>2}:{:0>2} {s} --> {s}\n",
+                            .{ file_type, mode_string, uname, gname, file_size, year, month, day,
+                              hour, minute, file_path, headers[header_idx].linkedFileName() }
+                    ),
+                    else =>
+                        std.debug.print(
+                            "{c}{s} {s}/{s} {:>11} {:>4}-{:0>2}-{:0>2} {:0>2}:{:0>2} {s}\n",
+                            .{ file_type, mode_string, uname, gname, file_size, year, month, day,
+                              hour, minute, file_path }
+                    ),
+                }
+            }
+        }
+
+        header_idx += 1 + skip_headers_count;
+    }
 }
