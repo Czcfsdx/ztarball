@@ -1,0 +1,7 @@
+.{
+    .name = .ztarball,
+    .version = "0.0.1",
+    .minimum_zig_version = "0.17.0-dev.690+c5a61e899",
+    .paths = .{""},
+    .fingerprint = 0x55595e1e482781a4,
+}
