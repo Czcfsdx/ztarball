@@ -138,7 +138,7 @@ const Header = struct {
     }
 
     // Checksum for header record 148..156
-    pub fn checksum(self: *const Header) *const [8]u8 {
+    pub fn checksumRaw(self: *const Header) *const [8]u8 {
         return self.raw_bytes[148..156];
     }
 
@@ -167,17 +167,17 @@ const Header = struct {
     }
 
     // UStar indicator, "ustar", then NULL 257..263
-    pub fn ustarIndicator(self: *const Header) *const [6]u8 {
+    pub fn ustarIndicatorRaw(self: *const Header) *const [6]u8 {
         return self.raw_bytes[257..263];
     }
 
     // UStar version, "00" 263..265
-    pub fn ustarVersion(self: *const Header) *const [2]u8 {
+    pub fn ustarVersionRaw(self: *const Header) *const [2]u8 {
         return self.raw_bytes[263..265];
     }
 
     // Owner user name 265..297
-    pub fn ownerNameRaw(self: *const Header) *const [32]u8 {
+    pub fn ownerNameRawRaw(self: *const Header) *const [32]u8 {
         return self.raw_bytes[265..297];
     }
 
@@ -207,20 +207,29 @@ const Header = struct {
     }
 
     // Device major number 329..337
-    pub fn deviceMajor(self: *const Header) *const [8]u8 {
+    pub fn deviceMajorRaw(self: *const Header) *const [8]u8 {
         return self.raw_bytes[329..337];
     }
 
     // Device minor number 337..345
-    pub fn deviceMinor(self: *const Header) *const [8]u8 {
+    pub fn deviceMinorRaw(self: *const Header) *const [8]u8 {
         return self.raw_bytes[337..345];
     }
 
     // Filename prefix 345..500
-    pub fn fileNamePrefix(self: *const Header) *const [155]u8 {
+    pub fn fileNamePrefixRaw(self: *const Header) *const [155]u8 {
         return self.raw_bytes[345..500];
     }
 };
+
+pub fn is_ustar(io: std.Io, file_path: []const u8, allocator: std.mem.Allocator) !void {
+    const file = try std.Io.Dir.cwd().openFile(io, file_path, .{ .mode = .read_only });
+    defer file.close(io);
+
+    // TODO: read the first 512 bytes in the file
+    // check if ustarIndicatorRaw == "ustar\0" and ustarVersionRaw == "00";
+
+}
 
 
 fn listHeaders(headers: []const Header, allocator: std.mem.Allocator, verbose: bool) !void {
@@ -319,9 +328,9 @@ fn listHeaders(headers: []const Header, allocator: std.mem.Allocator, verbose: b
     }
 }
 
-pub fn list(dir: std.Io.Dir, io: std.Io, sub_path: []const u8, allocator: std.mem.Allocator, verbose: bool) !void {
+pub fn list(io: std.Io, file_path: []const u8, allocator: std.mem.Allocator, verbose: bool) !void {
     // TODO: read 512 bytes every time.
-    const raw = try std.Io.Dir.readFileAlloc(dir, io, sub_path, allocator, std.Io.Limit.unlimited);
+    const raw = try std.Io.Dir.cwd().readFileAlloc(io, file_path, allocator, std.Io.Limit.unlimited);
     // the number of the bytes in the tar file should be a multiple of header_size(512)
     std.debug.assert(raw.len % header_size == 0);
     const count_headers = raw.len / header_size;
