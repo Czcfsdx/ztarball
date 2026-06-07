@@ -5,10 +5,21 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
 
     // String Module
-    const string_mod = b.addModule("string", .{
+    const string_mod = b.createModule(.{
         .root_source_file = b.path("src/string.zig"),
         .target = target,
         .optimize = optimize,
+    });
+
+    // tarball module
+    const tarball_mod = b.createModule(.{
+        .root_source_file = b.path("src/tarball.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "string", .module = string_mod },
+        }
     });
 
     const exe = b.addExecutable(.{
@@ -18,10 +29,11 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .imports = &.{
-                .{ .name = "string", .module = string_mod },
+                .{ .name = "tarball", .module = tarball_mod }
             }
         })
     });
+
     b.installArtifact(exe);
 
     const run_step = b.step("run", "Run the app");
