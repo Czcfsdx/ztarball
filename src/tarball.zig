@@ -33,8 +33,8 @@ const TypeFlag = enum(u8) {
     _, // Reserved for future standardization
 };
 
-const Header = struct {
-    raw_bytes: [header_size]u8,
+pub const Header = struct {
+    raw_bytes: *[header_size]u8,
 
     // File path and name 0..100
     pub fn filePathRaw(self: *const Header) *const [100]u8 {
@@ -222,38 +222,63 @@ const Header = struct {
     }
 };
 
-pub fn is_ustar(io: std.Io, file_path: []const u8, allocator: std.mem.Allocator) !void {
+pub fn isValidTar(io: std.Io, file_path: []const u8) !bool {
     const file = try std.Io.Dir.cwd().openFile(io, file_path, .{ .mode = .read_only });
     defer file.close(io);
 
-    // TODO: read the first 512 bytes in the file
-    // check if ustarIndicatorRaw == "ustar\0" and ustarVersionRaw == "00";
+    var buffer: [header_size]u8 = undefined;
+    var reader = file.reader(io, &buffer);
 
+    const bytes = reader.interface.peekArray(header_size) catch |err| switch (err) {
+        error.EndOfStream => return false,
+        else => return err,
+     };
+    const header = Header{ .raw_bytes = bytes };
+    const indicator = header.ustarIndicatorRaw();
+    return std.mem.eql(u8, indicator[0..5], "ustar") and (indicator[5] == 0 or indicator[5] == ' ');
 }
 
+pub fn listContent(io: std.Io, tar_path: []const u8, allocator: std.mem.Allocator, verbose: bool) !void {
+    if (!try isValidTar(io, tar_path)) {
+        std.log.err("{s} may not be a valid tar file", .{ tar_path });
+        return;
+    }
+    const file = try std.Io.Dir.cwd().openFile(io, tar_path, .{ .mode = .read_only });
+    defer file.close(io);
 
-fn listHeaders(headers: []const Header, allocator: std.mem.Allocator, verbose: bool) !void {
-    var header_idx: usize = 0;
-    const length = headers.len;
+    var stdout_buffer: [1024]u8 = undefined;
+    var stdout_writer = std.Io.File.stdout().writer(io, &stdout_buffer);
+
+    var buffer: [header_size]u8 = undefined;
+    var reader = file.reader(io, &buffer);
     var headerStr = String.init(allocator);
     defer headerStr.deinit();
+    var skip_headers_count: u64 = 0; // skip the header which is file contents
 
-    while (header_idx < length) {
-        const file_path = headers[header_idx].filePath();
-        // filePath starts with 0, means the header is empty block
-        if (file_path.len == 0) {
-            header_idx += 1;
+    while (true) {
+        // The file size of a tar file should be a multiple of header_size (512)
+        const bytes = reader.interface.takeArray(header_size) catch |err| switch(err) {
+            error.EndOfStream => break, // reach the end of the file
+            else => return err,
+        };
+        if (skip_headers_count > 0) {
+            skip_headers_count -= 1;
             continue;
         }
+        const header = Header{ .raw_bytes = bytes };
 
-        const file_size = headers[header_idx].fileSize();
-        const skip_headers_count = std.math.divCeil(u64, file_size, header_size) catch unreachable;
+        const file_path = header.filePath();
+        // filePath starts with 0, means the header is zero-padding header
+        if (file_path.len == 0) continue;
+
+        const file_size = header.fileSize();
+        skip_headers_count = std.math.divCeil(u64, file_size, header_size) catch unreachable;
 
         if (!verbose) {
             try headerStr.append(file_path);
-        } else {
+        } else  {
             var type_mode_str: [10]u8 = @splat('-');
-            type_mode_str[0] = switch (headers[header_idx].fileType()) {
+            type_mode_str[0] = switch (header.fileType()) {
                 .regular => '-',
                 .regular_alt => '-',
                 .hard_link => 'h',
@@ -265,7 +290,7 @@ fn listHeaders(headers: []const Header, allocator: std.mem.Allocator, verbose: b
                 else => ' ',
             };
 
-            const file_mode = headers[header_idx].fileMode();
+            const file_mode = header.fileMode();
             type_mode_str[1] = if (file_mode & 256 != 0) 'r' else '-';
             type_mode_str[2] = if (file_mode & 128 != 0) 'w' else '-';
             if (file_mode & 64 != 0) {
@@ -290,11 +315,11 @@ fn listHeaders(headers: []const Header, allocator: std.mem.Allocator, verbose: b
 
             try headerStr.append(type_mode_str[0..type_mode_str.len]);
 
-            const uname = headers[header_idx].ownerName();
-            const gname = headers[header_idx].ownerGroupName();
+            const uname = header.ownerName();
+            const gname = header.ownerGroupName();
             if (uname.len == 0 or gname.len == 0) {
-                const uid = headers[header_idx].ownerId();
-                const gid = headers[header_idx].groupId();
+                const uid = header.ownerId();
+                const gid = header.groupId();
                 try headerStr.appendFmt(" {o}/{o}", .{ uid, gid });
             } else {
                 try headerStr.appendFmt(" {s}/{s}", .{ uname, gname });
@@ -303,7 +328,7 @@ fn listHeaders(headers: []const Header, allocator: std.mem.Allocator, verbose: b
             try headerStr.appendFmt(" {:>11}", .{ file_size });
 
             // format unix timestamp to: %Y-%m-%d %H:%M
-            const timer: time_t = @intCast(headers[header_idx].modificationTime());
+            const timer: time_t = @intCast(header.modificationTime());
             const local_tm = localtime(&timer);
             const year: usize = @intCast(local_tm.tm_year + 1900);
             const month: usize = @intCast(local_tm.tm_mon + 1);
@@ -315,30 +340,15 @@ fn listHeaders(headers: []const Header, allocator: std.mem.Allocator, verbose: b
                 .{ year, month, day, hour, min }
             );
 
-            switch (headers[header_idx].fileType()) {
-                .hard_link => try headerStr.appendFmt(" {s} ==> {s}", .{ file_path, headers[header_idx].linkedFileName() }),
-                .sym_link => try headerStr.appendFmt(" {s} --> {s}", .{ file_path, headers[header_idx].linkedFileName() }),
-                else => try headerStr.appendFmt(" {s}", .{ file_path }),
+            switch (header.fileType()) {
+                .hard_link => try headerStr.appendFmt(" {s} ==> {s}\n", .{ file_path, header.linkedFileName() }),
+                .sym_link => try headerStr.appendFmt(" {s} --> {s}\n", .{ file_path, header.linkedFileName() }),
+                else => try headerStr.appendFmt(" {s}\n", .{ file_path }),
             }
 
-            std.debug.print("{s}\n", .{ headerStr.toStr() });
+            try stdout_writer.interface.writeAll(headerStr.toStr());
+            try stdout_writer.flush();
             headerStr.clear();
-            header_idx += 1 + skip_headers_count;
         }
     }
-}
-
-pub fn list(io: std.Io, file_path: []const u8, allocator: std.mem.Allocator, verbose: bool) !void {
-    // TODO: read 512 bytes every time.
-    const raw = try std.Io.Dir.cwd().readFileAlloc(io, file_path, allocator, std.Io.Limit.unlimited);
-    // the number of the bytes in the tar file should be a multiple of header_size(512)
-    std.debug.assert(raw.len % header_size == 0);
-    const count_headers = raw.len / header_size;
-
-    var headers = try allocator.alloc(Header, count_headers);
-    for (0..count_headers) |i| {
-        headers[i] = .{ .raw_bytes = (raw[i * header_size ..])[0..header_size].* };
-    }
-
-    try listHeaders(headers, allocator, verbose);
 }
