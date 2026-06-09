@@ -275,7 +275,7 @@ pub fn listContent(io: std.Io, tar_path: []const u8, allocator: std.mem.Allocato
         skip_headers_count = std.math.divCeil(u64, file_size, header_size) catch unreachable;
 
         if (!verbose) {
-            try headerStr.append(file_path);
+            try headerStr.appendFmt("{s}\n", .{file_path});
         } else  {
             var type_mode_str: [10]u8 = @splat('-');
             type_mode_str[0] = switch (header.fileType()) {
@@ -345,10 +345,9 @@ pub fn listContent(io: std.Io, tar_path: []const u8, allocator: std.mem.Allocato
                 .sym_link => try headerStr.appendFmt(" {s} --> {s}\n", .{ file_path, header.linkedFileName() }),
                 else => try headerStr.appendFmt(" {s}\n", .{ file_path }),
             }
-
-            try stdout_writer.interface.writeAll(headerStr.toStr());
-            try stdout_writer.flush();
-            headerStr.clear();
         }
+        try stdout_writer.interface.writeAll(headerStr.toStr());
+        try stdout_writer.flush();
+        headerStr.clear();
     }
 }
