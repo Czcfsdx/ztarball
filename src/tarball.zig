@@ -350,7 +350,7 @@ pub fn listContent(io: std.Io, tar_path: []const u8, allocator: std.mem.Allocato
     }
 }
 
-pub fn extract(io: std.Io, tar_path: []const u8, target_dir: []const u8, allocator: std.mem.Allocator) !void {
+pub fn extract(io: std.Io, tar_path: []const u8, target_dir: []const u8) !void {
     const dir = try std.Io.Dir.cwd().openDir(io, target_dir, .{});
     defer dir.close(io);
 
@@ -363,8 +363,6 @@ pub fn extract(io: std.Io, tar_path: []const u8, target_dir: []const u8, allocat
 
     var buffer: [header_size]u8 = undefined;
     var reader = tar_file.reader(io, &buffer);
-
-    _ = allocator;
 
     while (true) {
         // The file size of a tar file should be a multiple of header_size (512)
@@ -461,3 +459,9 @@ fn tarSetFileOwner(dir: std.Io.Dir, io: std.Io, sub_path: []const u8, owner: std
     };
 }
 
+fn tarSetFileMtime(dir: std.Io.Dir, io: std.Io, sub_path: []const u8, mtime_s: u64) !void {
+    // TODO: Some file can't set correctly, but others file can. Why?
+    const mtime_ns = @as(i96, mtime_s) * std.time.ns_per_s;
+    const timestamp = std.Io.File.SetTimestamp.init(.{.nanoseconds = mtime_ns});
+    try dir.setTimestamps(io, sub_path, .{.access_timestamp = .now, .modify_timestamp = timestamp});
+}

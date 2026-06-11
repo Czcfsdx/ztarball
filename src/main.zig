@@ -14,5 +14,5 @@ pub fn main(init: std.process.Init) !void {
     const target_path = "example/test";
     try std.Io.Dir.cwd().deleteTree(init.io, target_path);
     try std.Io.Dir.cwd().createDirPath(init.io, target_path);
-    try tar.extract(init.io, path, target_path, allocator);
+    try tar.extract(init.io, path, target_path);
 }
