@@ -1,7 +1,6 @@
 const std = @import("std");
 const String = @import("string").String;
 
-const time_t = c_long;
 const tm = extern struct {
     tm_sec: c_int,
     tm_min: c_int,
@@ -13,11 +12,7 @@ const tm = extern struct {
     tm_yday: c_int,
     tm_isdst: c_int,
 };
-extern "c" fn localtime(timer: *const time_t) *tm;
-
-const uid_t = c_int;
-const gid_t = c_int;
-extern "c" fn chown(path: [*:0]const u8, owner: uid_t, group: gid_t) c_int;
+extern "c" fn localtime(timer: *const std.c.time_t) *tm;
 
 const header_size = 512;
 
@@ -77,7 +72,7 @@ pub const Header = struct {
         return self.raw_bytes[108..116];
     }
 
-    pub fn ownerId(self: *const Header) u32 {
+    pub fn ownerId(self: *const Header) std.c.uid_t {
         // For historical reasons, a final NUL or space character should also be used.
         // 7 octal digits -> 0 - (2^21 - 1)
         var sum: u32 = 0;
@@ -94,7 +89,7 @@ pub const Header = struct {
         return self.raw_bytes[116..124];
     }
 
-    pub fn groupId(self: *const Header) u32 {
+    pub fn groupId(self: *const Header) std.c.gid_t {
         // For historical reasons, a final NUL or space character should also be used.
         // 7 octal digits -> 0 - (2^21 - 1)
         var sum: u32 = 0;
@@ -331,7 +326,7 @@ pub fn listContent(io: std.Io, tar_path: []const u8, allocator: std.mem.Allocato
             try headerStr.appendFmt(" {:>11}", .{ file_size });
 
             // format unix timestamp to: %Y-%m-%d %H:%M
-            const timer: time_t = @intCast(header.modificationTime());
+            const timer: std.c.time_t = @intCast(header.modificationTime());
             const local_tm = localtime(&timer);
             const year: usize = @intCast(local_tm.tm_year + 1900);
             const month: usize = @intCast(local_tm.tm_mon + 1);
@@ -440,15 +435,29 @@ pub fn extract(io: std.Io, tar_path: []const u8, target_dir: []const u8, allocat
     }
 }
 
-fn tarSetFileOwner(dir: std.Io.Dir, io: std.Io, sub_path: []const u8, owner: uid_t, group: gid_t) !void {
+fn tarSetFileOwner(dir: std.Io.Dir, io: std.Io, sub_path: []const u8, owner: std.c.uid_t, group: std.c.gid_t) !void {
     // zig 0.17.0-dev.690+c5a61e899 hasn't implement `dirSetFileOwner`
-    // So we use C function `chown` to do it.
+    // So we use `std.c.fchownat` to do it.
+    const ev: *std.Io.Evented = @ptrCast(@alignCast(io.userdata));
+    _ = ev;
 
-    // Most Linux file system uses 255 as maximum length of file name.
-    var real_file_path: [255:0]u8 = @splat(0);
-    _ = try dir.realPathFile(io, sub_path, &real_file_path);
-    if (chown(@ptrCast(&real_file_path), @intCast(owner), @intCast(group)) != 0) {
-        std.log.warn("Fail to chown {s}", .{real_file_path});
-    }
+    var path_buffer: [std.c.PATH_MAX]u8 = undefined;
+    const sub_path_posix = try std.Io.Threaded.pathToPosix(sub_path, &path_buffer);
+
+    // TODO: may we can pass some option for flags
+    const flags: u32 = 0;
+
+    const errnoBug = std.Io.Threaded.errnoBug;
+    while (true) switch (std.c.errno(std.c.fchownat(dir.handle, sub_path_posix, owner, group, flags))) {
+        .SUCCESS => return,
+        .INTR => {},
+        .BADF => |err| return errnoBug(err), // always a race condition
+        .FAULT => |err| return errnoBug(err),
+        .INVAL => |err| return errnoBug(err),
+        .ACCES => return error.AccessDenied,
+        .PERM => return error.PermissionDenied,
+        .ROFS => return error.ReadOnlyFileSystem,
+        else => |err| return std.posix.unexpectedErrno(err),
+    };
 }
 
