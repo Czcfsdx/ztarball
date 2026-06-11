@@ -15,6 +15,10 @@ const tm = extern struct {
 };
 extern "c" fn localtime(timer: *const time_t) *tm;
 
+const uid_t = c_int;
+const gid_t = c_int;
+extern "c" fn chown(path: [*:0]const u8, owner: uid_t, group: gid_t) c_int;
+
 const header_size = 512;
 
 const TypeFlag = enum(u8) {
@@ -375,16 +379,19 @@ pub fn extract(io: std.Io, tar_path: []const u8, target_dir: []const u8, allocat
         };
         const header = Header{ .raw_bytes = bytes };
 
-        const file_path = header.filePath();
         // filePath starts with 0, means the header is zero-padding header
+        const file_path = header.filePath();
         if (file_path.len == 0) continue;
+        std.log.info("Extracting : {s}", .{ file_path });
 
         switch (header.fileType()) {
             .regular, .regular_alt => {
-                std.log.info("Extracting : {s}", .{ file_path });
                 const permissions: std.Io.File.Permissions = @enumFromInt(header.fileMode());
                 var file = try dir.createFile(io, file_path, .{ .permissions = permissions });
                 defer file.close(io);
+
+                try tarSetFileOwner(dir, io, file_path, @intCast(header.ownerId()), @intCast(header.groupId()));
+                try tarSetFileMtime(dir, io, file_path, header.modificationTime());
 
                 var write_buffer: [header_size]u8 = undefined;
                 var writer = file.writer(io, &write_buffer);
@@ -402,36 +409,46 @@ pub fn extract(io: std.Io, tar_path: []const u8, target_dir: []const u8, allocat
                     try writer.interface.flush();
                 }
             },
+
             .directory => {
-                std.log.info("Extracting : {s}", .{ file_path });
                 const permissions: std.Io.File.Permissions = @enumFromInt(header.fileMode());
                 try dir.createDir(io, file_path, permissions);
-                // TODO(20260610-120426)
-                // zig 0.17.0-dev.690+c5a61e899 hasn't implement dirSetFileOwner
-                std.log.warn("zig hasn't implement dirSetFileOwner, so we can't set the owner of the file now", .{});
-                // const owner = header.ownerId();
-                // const group = header.groupId();
-                // try dir.setFileOwner(io, file_path, owner, group, .{});
+                try tarSetFileOwner(dir, io, file_path, @intCast(header.ownerId()), @intCast(header.groupId()));
+                try tarSetFileMtime(dir, io, file_path, header.modificationTime());
+            },
 
-                // const timestamp = std.Io.File.SetTimestamp.init(.{.nanoseconds = header.modificationTime()});
-                // std.debug.print("{s} timestamp: {}\n", .{file_path, timestamp});
-                // try dir.setTimestamps(io, file_path, .{.modify_timestamp = timestamp});
-            },
             .sym_link => {
-                std.log.info("Extracting : {s}", .{ file_path });
                 try dir.symLink(io, header.linkedFileName(), file_path, .{});
+                try tarSetFileOwner(dir, io, file_path, @intCast(header.ownerId()), @intCast(header.groupId()));
+                try tarSetFileMtime(dir, io, file_path, header.modificationTime());
             },
+
             .hard_link => {
-                std.log.info("Extracting : {s}", .{ file_path });
                 const linked_path = header.linkedFileName();
                 const linkd_basename = std.fs.path.basename(linked_path);
                 const linkd_dirname = std.fs.path.dirname(linked_path) orelse continue;
                 const linkd_dir = try dir.createDirPathOpen(io, linkd_dirname, .{});
                 try linkd_dir.hardLink(linkd_basename, dir, file_path, io, .{});
+                try tarSetFileOwner(dir, io, file_path, @intCast(header.ownerId()), @intCast(header.groupId()));
+                try tarSetFileMtime(dir, io, file_path, header.modificationTime());
             },
+
             else => {
                 std.log.warn("the file type of {s} is {}, which is not support yet.", .{file_path, header.fileType()});
             },
         }
     }
 }
+
+fn tarSetFileOwner(dir: std.Io.Dir, io: std.Io, sub_path: []const u8, owner: uid_t, group: gid_t) !void {
+    // zig 0.17.0-dev.690+c5a61e899 hasn't implement `dirSetFileOwner`
+    // So we use C function `chown` to do it.
+
+    // Most Linux file system uses 255 as maximum length of file name.
+    var real_file_path: [255:0]u8 = @splat(0);
+    _ = try dir.realPathFile(io, sub_path, &real_file_path);
+    if (chown(@ptrCast(&real_file_path), @intCast(owner), @intCast(group)) != 0) {
+        std.log.warn("Fail to chown {s}", .{real_file_path});
+    }
+}
+
