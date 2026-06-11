@@ -19,7 +19,7 @@ const header_size = 512;
 
 const TypeFlag = enum(u8) {
     regular = '0',
-    regular_alt = '\x00',
+    regular_alt = 0,
     hard_link = '1',
     sym_link = '2',
     char_special = '3',
@@ -56,13 +56,13 @@ pub const Header = struct {
         return self.raw_bytes[100..108];
     }
 
-    pub fn fileMode(self: *const Header) u64 {
+    pub fn fileMode(self: *const Header) u32 {
         // For historical reasons, a final NUL or space character should also be used.
         // 7 octal digits -> 0 - (2^21 - 1)
-        var sum: u64 = 0;
+        var sum: u32 = 0;
         for (self.raw_bytes[100..107], 0..7) |b, i| {
             if (b >= '0' and b <= '9') {
-                sum += (b - '0') * std.math.pow(u64, 8, (6 - i));
+                sum += (b - '0') * std.math.pow(u32, 8, @intCast(6 - i));
             }
         }
         return sum;
@@ -73,13 +73,13 @@ pub const Header = struct {
         return self.raw_bytes[108..116];
     }
 
-    pub fn ownerId(self: *const Header) u64 {
+    pub fn ownerId(self: *const Header) u32 {
         // For historical reasons, a final NUL or space character should also be used.
         // 7 octal digits -> 0 - (2^21 - 1)
-        var sum: u64 = 0;
+        var sum: u32 = 0;
         for (self.raw_bytes[108..115], 0..7) |b, i| {
             if (b >= '0' and b <= '9') {
-                sum += (b - '0') * std.math.pow(u64, 8, (6 - i));
+                sum += (b - '0') * std.math.pow(u32, 8, @intCast(6 - i));
             }
         }
         return sum;
@@ -90,13 +90,13 @@ pub const Header = struct {
         return self.raw_bytes[116..124];
     }
 
-    pub fn groupId(self: *const Header) u64 {
+    pub fn groupId(self: *const Header) u32 {
         // For historical reasons, a final NUL or space character should also be used.
         // 7 octal digits -> 0 - (2^21 - 1)
-        var sum: u64 = 0;
+        var sum: u32 = 0;
         for (self.raw_bytes[116..123], 0..7) |b, i| {
             if (b >= '0' and b <= '9') {
-                sum += (b - '0') * std.math.pow(u64, 8, (6 - i));
+                sum += (b - '0') * std.math.pow(u32, 8, @intCast(6 - i));
             }
         }
         return sum;
@@ -279,8 +279,7 @@ pub fn listContent(io: std.Io, tar_path: []const u8, allocator: std.mem.Allocato
         } else  {
             var type_mode_str: [10]u8 = @splat('-');
             type_mode_str[0] = switch (header.fileType()) {
-                .regular => '-',
-                .regular_alt => '-',
+                .regular, .regular_alt => '-',
                 .hard_link => 'h',
                 .sym_link => 'l',
                 .char_special => 'c',
@@ -349,5 +348,90 @@ pub fn listContent(io: std.Io, tar_path: []const u8, allocator: std.mem.Allocato
         try stdout_writer.interface.writeAll(headerStr.toStr());
         try stdout_writer.flush();
         headerStr.clear();
+    }
+}
+
+pub fn extract(io: std.Io, tar_path: []const u8, target_dir: []const u8, allocator: std.mem.Allocator) !void {
+    const dir = try std.Io.Dir.cwd().openDir(io, target_dir, .{});
+    defer dir.close(io);
+
+    if (!try isValidTar(io, tar_path)) {
+        std.log.err("{s} may not be a valid tar file", .{ tar_path });
+        return;
+    }
+    const tar_file = try std.Io.Dir.cwd().openFile(io, tar_path, .{ .mode = .read_only });
+    defer tar_file.close(io);
+
+    var buffer: [header_size]u8 = undefined;
+    var reader = tar_file.reader(io, &buffer);
+
+    _ = allocator;
+
+    while (true) {
+        // The file size of a tar file should be a multiple of header_size (512)
+        const bytes = reader.interface.takeArray(header_size) catch |err| switch(err) {
+            error.EndOfStream => break, // reach the end of the tar file
+            else => return err,
+        };
+        const header = Header{ .raw_bytes = bytes };
+
+        const file_path = header.filePath();
+        // filePath starts with 0, means the header is zero-padding header
+        if (file_path.len == 0) continue;
+
+        switch (header.fileType()) {
+            .regular, .regular_alt => {
+                std.log.info("Extracting : {s}", .{ file_path });
+                const permissions: std.Io.File.Permissions = @enumFromInt(header.fileMode());
+                var file = try dir.createFile(io, file_path, .{ .permissions = permissions });
+                defer file.close(io);
+
+                var write_buffer: [header_size]u8 = undefined;
+                var writer = file.writer(io, &write_buffer);
+
+                var file_size = header.fileSize();
+                while (file_size >= header_size) {
+                    const contents = try reader.interface.takeArray(header_size);
+                    try writer.interface.writeAll(contents);
+                    try writer.interface.flush();
+                    file_size -= header_size;
+                }
+                if (file_size > 0) {
+                    const contents = try reader.interface.takeArray(header_size);
+                    try writer.interface.writeAll(contents[0..file_size]);
+                    try writer.interface.flush();
+                }
+            },
+            .directory => {
+                std.log.info("Extracting : {s}", .{ file_path });
+                const permissions: std.Io.File.Permissions = @enumFromInt(header.fileMode());
+                try dir.createDir(io, file_path, permissions);
+                // TODO(20260610-120426)
+                // zig 0.17.0-dev.690+c5a61e899 hasn't implement dirSetFileOwner
+                std.log.warn("zig hasn't implement dirSetFileOwner, so we can't set the owner of the file now", .{});
+                // const owner = header.ownerId();
+                // const group = header.groupId();
+                // try dir.setFileOwner(io, file_path, owner, group, .{});
+
+                // const timestamp = std.Io.File.SetTimestamp.init(.{.nanoseconds = header.modificationTime()});
+                // std.debug.print("{s} timestamp: {}\n", .{file_path, timestamp});
+                // try dir.setTimestamps(io, file_path, .{.modify_timestamp = timestamp});
+            },
+            .sym_link => {
+                std.log.info("Extracting : {s}", .{ file_path });
+                try dir.symLink(io, header.linkedFileName(), file_path, .{});
+            },
+            .hard_link => {
+                std.log.info("Extracting : {s}", .{ file_path });
+                const linked_path = header.linkedFileName();
+                const linkd_basename = std.fs.path.basename(linked_path);
+                const linkd_dirname = std.fs.path.dirname(linked_path) orelse continue;
+                const linkd_dir = try dir.createDirPathOpen(io, linkd_dirname, .{});
+                try linkd_dir.hardLink(linkd_basename, dir, file_path, io, .{});
+            },
+            else => {
+                std.log.warn("the file type of {s} is {}, which is not support yet.", .{file_path, header.fileType()});
+            },
+        }
     }
 }
