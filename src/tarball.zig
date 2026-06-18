@@ -350,7 +350,7 @@ pub fn listContent(io: std.Io, tar_path: []const u8, allocator: std.mem.Allocato
     }
 }
 
-pub fn extract(io: std.Io, tar_path: []const u8, target_dir: []const u8) !void {
+pub fn extract(io: std.Io, tar_path: []const u8, target_dir: []const u8, quiet: bool) !void {
     const dir = try std.Io.Dir.cwd().openDir(io, target_dir, .{});
     defer dir.close(io);
 
@@ -375,7 +375,7 @@ pub fn extract(io: std.Io, tar_path: []const u8, target_dir: []const u8) !void {
         // filePath starts with 0, means the header is zero-padding header
         const file_path = header.filePath();
         if (file_path.len == 0) continue;
-        std.log.info("Extracting : {s}", .{ file_path });
+        if (!quiet) std.log.info("Extracting : {s}", .{ file_path });
 
         switch (header.fileType()) {
             .regular, .regular_alt => {
